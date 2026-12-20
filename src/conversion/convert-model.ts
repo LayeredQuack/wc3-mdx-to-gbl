@@ -275,7 +275,8 @@ export async function convertOne(
   );
   console.log(
     `[Visibility] ${relPath}: ${visibilityPlan.tracks.length} animated geoset(s), ` +
-    `${visibilityPlan.staticHidden} always hidden, ${visibilityPlan.skippedGlobalSequence} global-sequence (skipped)`
+    `${visibilityPlan.staticHidden} always hidden, ${visibilityPlan.skippedGlobalSequence} global-sequence (skipped), ` +
+    `rest pose = start of "${visibilityPlan.restSequenceName ?? "-"}" (${visibilityPlan.restHidden} hidden)`
   );
 
   // Animation

@@ -558,6 +558,8 @@ The evaluation follows Warcraft III / war3-model rules:
 - A sequence with no in-range keys uses the default alpha of 1, so the geoset is visible.
 - Alpha above 0.01 counts as visible. Fades switch at the key where alpha crosses that threshold.
 
+**Rest pose:** with no animation applied, each animated geoset shows its state at the first frame of the model's `Stand` sequence (or the first sequence named `Stand…`, else the first sequence). A model placed without playing a clip therefore looks finished: no scaffolding, rubble, glow planes or carried props.
+
 Every geoset that changes visibility in *any* sequence gets a channel in *every* sequence. Switching clips therefore never leaves a geoset in the previous clip's state. A closing key at the end of each sequence keeps the clip length right for clips that only change visibility (e.g. a building's `Stand`).
 
 **Importer support varies.** Viewers that don't understand these extensions simply show every geoset, which was the converter's earlier behavior. Redot/Godot resolves `KHR_animation_pointer` but needs a small `GLTFDocumentExtension` that maps the `KHR_node_visibility` pointer to the node's `visible` property. The music-craft project ships one in `addons/wc3_import/`.

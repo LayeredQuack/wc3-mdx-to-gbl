@@ -16,6 +16,10 @@
  * (linear alpha ramps) switch at the key where alpha crosses the threshold.
  * Every animated geoset gets a channel in every sequence so switching clips
  * never leaves a geoset in the previous clip's state.
+ *
+ * Rest pose: an animated geoset's default (non-animated) visibility is its
+ * state at the start of the model's Stand sequence, so a model shown without
+ * an animation applied looks finished (no scaffolding, rubble or glow planes).
  */
 
 import { Document, Node } from '@gltf-transform/core';
@@ -35,6 +39,39 @@ export interface GeosetVisibilityPlan {
   tracks: GeosetVisibilityTrack[];
   staticHidden: number;
   skippedGlobalSequence: number;
+  /** Sequence whose first frame defines the rest pose, if the model has sequences. */
+  restSequenceName: string | null;
+  /** Animated geosets hidden in the rest pose. */
+  restHidden: number;
+}
+
+type AlphaKey = { Frame: number; Vector?: ArrayLike<number> };
+
+function isVisibleKey(key: AlphaKey): boolean {
+  return Number(key.Vector?.[0] ?? 1) > VISIBILITY_ALPHA_THRESHOLD;
+}
+
+/** Keys inside [start, end], sorted (MDX files may store keys out of order). */
+function keysInRange(alpha: MdxAnimationTrack, start: number, end: number): AlphaKey[] {
+  return ((alpha.Keys ?? []) as AlphaKey[])
+    .filter((key) => Number.isFinite(key.Frame) && key.Frame >= start && key.Frame <= end)
+    .sort((a, b) => a.Frame - b.Frame);
+}
+
+/** Visibility at a sequence's first frame: first in-range key, or visible when there is none. */
+export function visibleAtSequenceStart(alpha: MdxAnimationTrack, start: number, end: number): boolean {
+  const first = keysInRange(alpha, start, end)[0];
+  return first ? isVisibleKey(first) : true;
+}
+
+/** "Stand", else the first sequence starting with "Stand", else the first sequence. */
+export function findRestSequence(model: any): { Name: string; Interval: ArrayLike<number> } | null {
+  const sequences: any[] = (model.Sequences || []).filter((s: any) => s?.Interval?.length >= 2);
+  const name = (s: any) => String(s.Name ?? '').trim().toLowerCase();
+  return sequences.find((s) => name(s) === 'stand')
+    ?? sequences.find((s) => name(s).startsWith('stand'))
+    ?? sequences[0]
+    ?? null;
 }
 
 /** Registers default visibility and returns the geosets that need per-sequence channels. */
@@ -44,7 +81,11 @@ export function planGeosetVisibility(
   extension: NodeVisibilityExtension,
   warn: (message: string) => void
 ): GeosetVisibilityPlan {
-  const plan: GeosetVisibilityPlan = { tracks: [], staticHidden: 0, skippedGlobalSequence: 0 };
+  const rest = findRestSequence(model);
+  const plan: GeosetVisibilityPlan = {
+    tracks: [], staticHidden: 0, skippedGlobalSequence: 0,
+    restSequenceName: rest ? String(rest.Name) : null, restHidden: 0,
+  };
   const handled = new Set<number>();
 
   for (const geosetAnim of model.GeosetAnims || []) {
@@ -71,7 +112,11 @@ export function planGeosetVisibility(
       continue;
     }
 
-    extension.setDefaultVisibility(node, true);
+    const restVisible = rest
+      ? visibleAtSequenceStart(alpha, Number(rest.Interval[0]), Number(rest.Interval[1]))
+      : true;
+    extension.setDefaultVisibility(node, restVisible);
+    if (!restVisible) plan.restHidden++;
     plan.tracks.push({ geosetIndex, node, alpha });
   }
 
@@ -92,16 +137,11 @@ export function addGeosetVisibilityChannels(
   let added = 0;
 
   for (const track of plan.tracks) {
-    const inRange = (track.alpha.Keys ?? [])
-      .filter((key) => Number.isFinite(key.Frame) && key.Frame >= sequenceStart && key.Frame <= sequenceEnd)
-      .sort((a, b) => a.Frame - b.Frame);
+    const inRange = keysInRange(track.alpha, sequenceStart, sequenceEnd);
+    const isVisible = isVisibleKey;
 
-    const isVisible = (key: { Vector?: ArrayLike<number> }): boolean =>
-      Number(key.Vector?.[0] ?? 1) > VISIBILITY_ALPHA_THRESHOLD;
-
-    const first = inRange[0];
     const samples: Array<{ time: number; visible: boolean }> = [
-      { time: 0, visible: first ? isVisible(first) : true },
+      { time: 0, visible: visibleAtSequenceStart(track.alpha, sequenceStart, sequenceEnd) },
     ];
     for (const key of inRange) {
       const time = (key.Frame - sequenceStart) / 1000;
