@@ -198,7 +198,18 @@ export function exportAnimations(
   allNodes: any[],
   nodeByObjectId: Map<number, ReturnType<Document['createNode']>>,
   localPivotByObjectId: Map<number, Float32Array>,
-  relPath: string
+  relPath: string,
+  /**
+   * Optional hook that adds non-transform channels (e.g. geoset visibility) to
+   * each sequence's animation. Returns the number of channels it added, so
+   * clips that only change visibility are not discarded as empty.
+   */
+  addExtraChannels?: (
+    animation: ReturnType<Document['createAnimation']>,
+    sequenceIndex: number,
+    sequenceStart: number,
+    sequenceEnd: number
+  ) => number
 ): AnimationExportResult {
   const sequences = model.Sequences || [];
   const globalSequences = model.GlobalSequences || [];
@@ -258,10 +269,14 @@ export function exportAnimations(
       )) channelCount++;
     }
 
+    const extraChannelCount = addExtraChannels ? addExtraChannels(animation, si, seqStart, seqEnd) : 0;
+    channelCount += extraChannelCount;
+
     if (channelCount > 0) {
       exportedAnimationClips++;
       exportedAnimationChannels += channelCount;
-      console.log(`[Animation]   ${animName}: ${channelCount} channel(s), ${((seqEnd - seqStart) / 1000).toFixed(3)}s`);
+      const extraNote = extraChannelCount > 0 ? ` (${extraChannelCount} visibility)` : '';
+      console.log(`[Animation]   ${animName}: ${channelCount} channel(s)${extraNote}, ${((seqEnd - seqStart) / 1000).toFixed(3)}s`);
     } else {
       console.warn(`[Animation]   ${animName}: 0 usable transform channels; empty clip omitted`);
       animation.dispose();

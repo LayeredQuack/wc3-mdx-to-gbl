@@ -8,7 +8,6 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { parseMDX } from 'war3-model';
 import { Document, NodeIO } from '@gltf-transform/core';
 
 import type { TextureIndex } from '../types/conversion';
@@ -26,6 +25,9 @@ import {
 import { buildSkeleton } from '../skeleton/skeleton-builder';
 import { buildGeosets } from '../geometry/geoset-builder';
 import { exportAnimations } from '../animation/animation-exporter';
+import { NodeVisibilityExtension } from '../animation/node-visibility-extension';
+import { planGeosetVisibility, addGeosetVisibilityChannels } from '../animation/geoset-visibility';
+import { loadMdx } from '../io/load-mdx';
 
 export interface ReplaceableVariantPlan {
   selections: ReadonlyMap<number, string>;
@@ -43,10 +45,7 @@ export interface ReplaceableVariantPlan {
 export function getReplaceableVariantPlans(
   mdxAbsPath: string
 ): ReplaceableVariantPlan[] {
-  const buf = fs.readFileSync(mdxAbsPath);
-  const model = parseMDX(
-    buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
-  );
+  const { model } = loadMdx(mdxAbsPath);
 
   const replaceableIds = [
     ...new Set(
@@ -109,8 +108,10 @@ export async function convertOne(
   replaceableVariants: ReadonlyMap<number, string> = new Map(),
   outputSuffix = ''
 ): Promise<string> {
-  const buf = fs.readFileSync(mdxAbsPath);
-  const model = parseMDX(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+  const { model, sanitizedStrings } = loadMdx(mdxAbsPath);
+  if (sanitizedStrings > 0) {
+    console.log(`[Strings] ${relPath}: truncated ${sanitizedStrings} NUL-padded string(s)`);
+  }
 
   const doc = new Document();
   const buffer = doc.createBuffer();
@@ -259,6 +260,24 @@ export async function convertOne(
     warnTexture,
   });
 
+  // Geoset visibility (GEOA alpha) -> KHR_node_visibility + KHR_animation_pointer
+  const visibilityExtension = doc.createExtension(NodeVisibilityExtension);
+  const meshNodeByGeoset = new Map<number, ReturnType<Document['createNode']>>();
+  for (const meshNode of meshNodes) {
+    const geosetIndex = (meshNode.getExtras() as any)?.warcraft3?.geosetIndex;
+    if (typeof geosetIndex === 'number') meshNodeByGeoset.set(geosetIndex, meshNode);
+  }
+  const visibilityPlan = planGeosetVisibility(
+    model,
+    meshNodeByGeoset,
+    visibilityExtension,
+    (message) => console.warn(`[Visibility Warning] ${relPath}: ${message}`)
+  );
+  console.log(
+    `[Visibility] ${relPath}: ${visibilityPlan.tracks.length} animated geoset(s), ` +
+    `${visibilityPlan.staticHidden} always hidden, ${visibilityPlan.skippedGlobalSequence} global-sequence (skipped)`
+  );
+
   // Animation
   exportAnimations(
     doc,
@@ -267,7 +286,12 @@ export async function convertOne(
     allNodes,
     nodeByObjectId,
     localPivotByObjectId,
-    relPath
+    relPath,
+    (animation, sequenceIndex, sequenceStart, sequenceEnd) =>
+      addGeosetVisibilityChannels(
+        doc, buffer, animation, visibilityPlan, visibilityExtension,
+        sequenceIndex, sequenceStart, sequenceEnd
+      )
   );
 
   // Scene
@@ -284,7 +308,8 @@ export async function convertOne(
   const outAbs = path.join(outDir, outRel);
   fs.mkdirSync(path.dirname(outAbs), { recursive: true });
 
-  const io = new NodeIO();
+  // Extensions must be registered on the I/O instance or they are silently not written.
+  const io = new NodeIO().registerExtensions([NodeVisibilityExtension]);
   const glbBytes = await io.writeBinary(doc);
   fs.writeFileSync(outAbs, Buffer.from(glbBytes));
 

@@ -177,7 +177,8 @@ export function buildGeosets(
       mesh.addPrimitive(layerPrimitive);
     });
 
-    const meshNode = doc.createNode(`mesh_${gi}`).setMesh(mesh);
+    const meshNode = doc.createNode(`mesh_${gi}`).setMesh(mesh)
+      .setExtras({ warcraft3: { geosetIndex: gi } });
     if (skin && hasSkinningAttributes) meshNode.setSkin(skin);
     meshNodes.push(meshNode);
   }

@@ -3,3 +3,4 @@ vscode
 .aider*
 conversion_report.txt
 converted-glb
+.gdignore

@@ -33,7 +33,9 @@ The extraction tool supports standard MPQ archives, custom campaigns, and custom
 - Resolves available BLP textures.
 - Supports Warcraft III replaceable textures.
 - Can generate multiple GLB variants for supported replaceable texture IDs.
-- Preserves model animations.
+- Preserves model animations (bone translation, rotation and scale).
+- Preserves geoset show/hide animation (carry props, construction stages) using `KHR_node_visibility`.
+- Tags team-color and team-glow materials so engines can recolor them per player.
 - Supports custom MDX files.
 - Generates a conversion report.
 - Supports selecting a team-color index.
@@ -314,7 +316,7 @@ If `--texture-root` is not specified, the input directory is used as the default
 | `--output` | Output directory for generated GLB files. Defaults to `converted-glb`. |
 | `--texture-root` | Root directory used for texture discovery and resolution. Defaults to the input directory. |
 | `--replaceable-variants` | Generate GLB files for all registered variants of supported replaceable texture IDs. |
-| `--team-color-index` | Selects the team color used for team-color textures. Uses zero-based Warcraft III player-color indexes (0–11). |
+| `--team-color-index` | Selects the team color used for team-color textures. Uses zero-based Warcraft III player-color indexes (0–23; see below). |
 | `--diagnostic-base-layer` | Enables diagnostic base-layer texture handling. |
 | `--strict-texture-matching` | Enables stricter texture matching. |
 
@@ -339,13 +341,13 @@ The `--team-color-index` option uses the standard Warcraft III player-color orde
 
 For example, to use the Blue team color:
 
-\`\`\`bash
+```bash
 npx tsx src/convert-models.ts \
   "./wc3_extracts/extracted" \
   --team-color-index 1
-\`\`\`
+```
 
-These are the classic 12 Warcraft III player colors. <Cite refs={["turn878322search2","turn878322search4"]}/>
+These are the classic 12 Warcraft III player colors. The option accepts indexes up to `23` for the extended player colors, provided the matching `TeamColorNN.blp` / `TeamGlowNN.blp` textures were extracted.
 
 ### Texture discovery and resolution
 
@@ -432,7 +434,194 @@ The converter generates:
 conversion_report.txt
 ```
 
-The report is written into the conversion output directory and contains information about the conversion results.
+The report is written to the current working directory (not the output directory) and is overwritten by each run. It contains the success, skip and error counts and a sample of processed files.
+
+## How the MDX → GLB Conversion Works
+
+This section describes what `convert-models.ts` reads from each MDX file and what it writes into the GLB. Each model is converted independently by `convertOne()` in `src/conversion/convert-model.ts`, which runs the stages below in order.
+
+```text
+MDX file
+  │  1. parse + sanitize            src/io/load-mdx.ts
+  ▼
+parsed model (war3-model)
+  │  2. textures   BLP → PNG        src/textures/texture-index.ts, blp-decoder.ts
+  │  3. materials  layers → glTF    src/materials/material-builder.ts
+  │  4. skeleton   nodes + skin     src/skeleton/skeleton-builder.ts
+  │  5. geosets    meshes           src/geometry/geoset-builder.ts
+  │  6. visibility geoset alpha     src/animation/geoset-visibility.ts
+  │  7. animation  sequences        src/animation/animation-exporter.ts
+  ▼
+glTF document (glTF Transform) ── 8. write GLB (embedded buffers and PNG images)
+```
+
+### Coordinate system and units
+
+Warcraft III is Z-up; glTF is Y-up. Every position, normal, pivot and animation key is converted with `src/geometry/coordinate-conversion.ts`:
+
+| Data | Warcraft III | glTF |
+|---|---|---|
+| Position / normal / translation | `(x, y, z)` | `(x, z, -y)` |
+| Rotation quaternion | `(x, y, z, w)` | `(x, z, -y, w)` |
+| Scale | `(x, y, z)` | `(x, z, y)` |
+
+Distances are **not rescaled**. One glTF unit is one Warcraft III unit, so a typical unit model is roughly 100–200 units tall. Scale models to your engine's units after import.
+
+### 1. Parsing and string cleanup
+
+Only binary `.mdx` files are discovered (text `.mdl` files are not). Each file is parsed with the [`war3-model`](https://www.npmjs.com/package/war3-model) library.
+
+MDX stores names (sequences, nodes, texture paths) in fixed-length, NUL-terminated fields. `war3-model` returns the whole field, including the garbage bytes after the terminator. Every string in the parsed model is truncated at its first NUL before anything else reads it, so clip and node names come out clean (`Attack 1`, not `Attack 1\0\0L…`).
+
+### 2. Textures (`TEXS`)
+
+For every texture slot in the model:
+
+1. **Find the BLP file** under the texture search root (`--texture-root`). The lookup tries, in order:
+   1. the exact path relative to the search root;
+   2. the path relative to the model's own folder, then its top-level archive folder;
+   3. a match on the full referenced path suffix (e.g. `Units/Orc/Peon/Peon.blp`), preferring the same archive and nearby folders;
+   4. a unique filename match;
+   5. a conservative fuzzy filename match (e.g. `WC2Grunt.blp` → `Grunt.blp`). Each fuzzy match is logged, and ambiguous ones are refused. Disable with `--strict-texture-matching`.
+2. **Replaceable textures**, which have no file path, are resolved by ID:
+   - `1` (team color) and `2` (team glow) → `ReplaceableTextures/TeamColor/TeamColorNN.blp` / `TeamGlow/TeamGlowNN.blp`, where `NN` is `--team-color-index`;
+   - `31` (Lordaeron trees) and `34` (Northrend trees) → the registered variants (see [Replaceable texture variants](#replaceable-texture-variants));
+   - any other ID is reported as unsupported and left unresolved.
+3. **Decode** the BLP's first (largest) mip level to RGBA and **embed it as PNG** in the GLB. The glTF texture is named after the BLP file.
+
+The texture's wrap flags become glTF sampler wrap modes (`WrapWidth`/`WrapHeight` → `REPEAT`, otherwise `CLAMP_TO_EDGE`).
+
+### 3. Materials (`MTLS`)
+
+Warcraft III materials are a stack of layers drawn one on top of another. glTF has no layer stack, so **each layer becomes its own glTF material** (`mat_<material>_layer_<layer>`). The geoset is then drawn once per layer (see stage 5).
+
+| MDX layer property | glTF material |
+|---|---|
+| `TextureID` | `baseColorTexture` (the PNG from stage 2) |
+| `CoordId` | `texCoord` (which UV set to use) |
+| `Alpha` (static value) | `baseColorFactor` alpha |
+| `FilterMode` 0 None | `alphaMode: OPAQUE` |
+| `FilterMode` 1 Transparent | `alphaMode: MASK`, cutoff 0.75 |
+| `FilterMode` 2 Blend | `alphaMode: BLEND` |
+| `FilterMode` 3–6 (Additive, AddAlpha, Modulate, Modulate2x) | `alphaMode: BLEND` (approximation) |
+| `Shading` TwoSided flag | `doubleSided: true` |
+
+All materials are non-metallic with roughness 1. A layer whose texture could not be resolved is skipped. A material with no usable layer gets a plain untextured fallback.
+
+Each material also carries its Warcraft III data in glTF `extras` so engines can act on it:
+
+```json
+{ "warcraft3": { "materialIndex": 0, "layerIndex": 0, "textureId": 1, "coordId": 0,
+                 "filterMode": 0, "alpha": 1, "alphaAnimated": false, "replaceableId": 1 } }
+```
+
+`replaceableId: 1` marks a team-color layer and `2` a team-glow layer, so a game can recolor those materials per player at runtime instead of using the baked preview color.
+
+`--diagnostic-base-layer` exports only layer 0 of each material, which is useful for isolating UV problems from layer compositing.
+
+### 4. Skeleton and node hierarchy (`BONE`, `HELP`, `ATCH`, `PIVT`, …)
+
+- **Every MDX object node becomes a glTF node with its original name.** That includes bones, helpers, attachment points (e.g. `Origin Ref`, `Weapon Ref`, `Overhead Ref`), particle-emitter and light positions, event objects and collision shapes. Their parent/child hierarchy is preserved. Emitters, lights and the like become empty nodes; their effects are not converted (see [What is not converted](#what-is-not-converted)).
+- **Pivots become node translations.** MDX pivot points are model-space positions. Each node's glTF translation is its pivot relative to its parent's pivot, so in the bind pose every node sits at its pivot.
+- **A glTF skin (`Armature`) is created from the bones only.** Each bone's inverse bind matrix is the inverse of a translation to its pivot, which is the classic MDX bind pose.
+
+### 5. Geosets → meshes (`GEOS`)
+
+Each geoset becomes one glTF mesh (`geoset_<i>`) on its own node (`mesh_<i>`):
+
+| MDX geoset data | glTF primitive |
+|---|---|
+| Vertices | `POSITION` |
+| Normals | `NORMAL` |
+| UV sets (all of them) | `TEXCOORD_0`, `TEXCOORD_1`, … (V is not flipped; war3-model already uses glTF orientation) |
+| Faces | 16-bit triangle indices |
+| Vertex groups + matrix groups | `JOINTS_0` / `WEIGHTS_0` |
+| Material ID | one primitive per material layer, all sharing the same geometry |
+
+**Skinning:** classic MDX has no per-vertex weights. Each vertex belongs to a matrix group, a list of bones that move it equally. The converter writes up to four bones per vertex with equal weights (`1/n`). Vertices with broken group data are bound to the root bone and reported.
+
+Each mesh node records its source geoset in `extras` (`{ "warcraft3": { "geosetIndex": 3 } }`).
+
+### 6. Geoset visibility (`GEOA` alpha)
+
+Warcraft III shows and hides whole geosets per animation by animating their alpha. This drives worker carry props (gold sack, lumber bundle), building construction stages (`Birth`), rubble (`Death`), weapon swaps and decay.
+
+Scaling a mesh node to zero doesn't work here, because glTF ignores the transform of skinned meshes. Visibility is therefore written with standard glTF extensions:
+
+- **`KHR_node_visibility`** gives each geoset node with animated alpha a default `visible` flag. A geoset with a static alpha of 0 is exported as hidden.
+- **`KHR_animation_pointer`** adds a `STEP` channel per sequence that animates `/nodes/<i>/extensions/KHR_node_visibility/visible`.
+
+The evaluation follows Warcraft III / war3-model rules:
+
+- Only keys inside the sequence's frame range count.
+- Before the first in-range key, that key's value holds; after the last key, the last value holds.
+- A sequence with no in-range keys uses the default alpha of 1, so the geoset is visible.
+- Alpha above 0.01 counts as visible. Fades switch at the key where alpha crosses that threshold.
+
+Every geoset that changes visibility in *any* sequence gets a channel in *every* sequence. Switching clips therefore never leaves a geoset in the previous clip's state. A closing key at the end of each sequence keeps the clip length right for clips that only change visibility (e.g. a building's `Stand`).
+
+**Importer support varies.** Viewers that don't understand these extensions simply show every geoset, which was the converter's earlier behavior. Redot/Godot resolves `KHR_animation_pointer` but needs a small `GLTFDocumentExtension` that maps the `KHR_node_visibility` pointer to the node's `visible` property. The music-craft project ships one in `addons/wc3_import/`.
+
+### 7. Animations (`SEQS` + node tracks)
+
+Each MDX sequence becomes one glTF animation with the sequence's name (`Stand`, `Walk`, `Attack - 1`, …):
+
+- For every node, the `Translation`, `Rotation` and `Scaling` tracks are exported as glTF `translation` / `rotation` / `scale` channels.
+- Only keys inside the sequence's frame range `[start, end]` are used. MDX frames are milliseconds, so times become `(frame − start) / 1000` seconds.
+- Translation keys have the node's local pivot added, because glTF channels replace the node's rest translation instead of adding to it.
+- Rotations are normalized; zero-length quaternions are replaced with identity.
+- Interpolation: `DontInterp` → `STEP`, `Linear` → `LINEAR`. `Hermite` and `Bezier` → `LINEAR`; their tangents are dropped, so curves are slightly flattened.
+- Duplicate keys at the same frame keep the last one.
+- Geoset visibility channels from stage 6 are added to the same animation.
+- A sequence with no usable channels is omitted.
+
+### 8. Output
+
+The scene contains the root nodes of the hierarchy and all mesh nodes. It is named after the model's `Info.Name`. The GLB embeds all buffers and PNG textures, so each file is self-contained.
+
+The output path mirrors the input path relative to the input directory (`Units/Orc/Peon/Peon.mdx` → `<output>/Units/Orc/Peon/Peon.glb`), with a variant suffix when `--replaceable-variants` is used. Per-model logs (`[Texture]`, `[Material]`, `[Skeleton]`, `[Visibility]`, `[Animation]` and their `Warning` forms) are printed during conversion.
+
+### Conversion summary
+
+#### What is converted
+
+| MDX data | Result in GLB |
+|---|---|
+| Geometry, normals, all UV sets | Mesh primitives |
+| Bones, helpers, attachment points and all other object nodes | Named glTF node hierarchy |
+| Pivot points | Node rest translations and inverse bind matrices |
+| Matrix-group skinning | Skin with up to 4 equal-weight joints per vertex |
+| Sequences with bone translation/rotation/scale tracks | Named glTF animations |
+| Geoset alpha (show/hide per sequence) | `KHR_node_visibility` + `KHR_animation_pointer` channels |
+| BLP textures | Embedded PNG textures |
+| Team color / team glow (replaceable IDs 1, 2) | Preview color for `--team-color-index`, tagged via `extras.warcraft3.replaceableId` |
+| Tree replaceable textures (IDs 31, 34) | Default or per-variant GLBs |
+| Material layers, filter mode, static alpha, two-sided, UV set, texture wrap | One glTF material per layer |
+
+#### What is approximated
+
+| MDX feature | Approximation |
+|---|---|
+| Layer stacking / compositing | Geometry drawn once per layer with standard glTF blending |
+| Additive, AddAlpha, Modulate, Modulate2x filter modes | Alpha blending |
+| Hermite and Bezier interpolation | Linear (tangents dropped) |
+| Fading geoset alpha | Binary visibility switched at keys (threshold 0.01) |
+| Animated material `TextureID` | First key only |
+
+#### What is not converted
+
+| MDX feature | Notes |
+|---|---|
+| Particle emitters (`PRE2`, `PREM`), ribbon emitters (`RIBB`) | Fire, smoke, dust, trails. Only their positions survive as empty nodes; recreate the effects in your engine. |
+| Lights, cameras, event objects (sounds, footprints, spawned models), collision shapes | Positions survive as empty nodes only. |
+| Global sequences (`GLBS`) | Tracks driven by a global sequence (e.g. ambient glows, water) are skipped. |
+| Animated material alpha / layer animation | Exported as static alpha 1; the track is reported in the log and flagged in `extras`. |
+| Texture animations (`TXAN`) | Static UVs. |
+| Geoset color (`GEOA` color) | Ignored. |
+| Node inheritance flags (`DontInherit` translation/rotation/scale) and billboarding | Standard glTF parent inheritance is used; a warning is logged. |
+| Sequence metadata | Non-looping flag, rarity, move speed and extents are not exported. Set loop modes in your engine. |
+| Reforged / HD data | `SkinWeights`, `BPOS` bind poses, normal/ORM/emissive maps, and `.dds`/`.tif`/`.tga` textures are not decoded. |
+| Text `.mdl` models | Not discovered; convert to `.mdx` first. |
 
 ## Recommended Workflow
 
@@ -571,6 +760,7 @@ Models using unsupported replaceable texture IDs will not receive expanded varia
 - Extracting an asset does not guarantee that every model dependency or texture reference will be resolved during GLB conversion.
 - Replaceable texture expansion is limited to the IDs and variants currently registered in the converter.
 - Replaceable texture variants are exported as separate GLB files. Each variant is converted independently.
+- Particle effects, global sequences, material animation and Reforged HD data are not converted. See [How the MDX → GLB Conversion Works](#how-the-mdx--glb-conversion-works) for the full list.
 
 ---
 
