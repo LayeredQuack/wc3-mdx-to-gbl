@@ -23,6 +23,7 @@ import {
   createLayerMaterial,
 } from '../materials/material-builder';
 import { buildSkeleton } from '../skeleton/skeleton-builder';
+import { findUnusedNodeIds } from '../skeleton/clean-nodes';
 import { buildGeosets } from '../geometry/geoset-builder';
 import { exportAnimations } from '../animation/animation-exporter';
 import { NodeVisibilityExtension } from '../animation/node-visibility-extension';
@@ -106,7 +107,8 @@ export async function convertOne(
   teamColorIndex: number,
   allowFuzzyTextureFallback: boolean,
   replaceableVariants: ReadonlyMap<number, string> = new Map(),
-  outputSuffix = ''
+  outputSuffix = '',
+  cleanNodes = false
 ): Promise<string> {
   const { model, sanitizedStrings } = loadMdx(mdxAbsPath);
   if (sanitizedStrings > 0) {
@@ -240,13 +242,17 @@ export async function convertOne(
   }
 
   // Bones & Nodes
+  const unusedNodeIds = cleanNodes ? findUnusedNodeIds(model) : new Set<number>();
+  if (cleanNodes) {
+    console.log(`[Clean Nodes] ${relPath}: ${unusedNodeIds.size} unused node(s) left out`);
+  }
   const {
     nodeByObjectId,
     localPivotByObjectId,
     allNodes,
     skin,
     bones,
-  } = buildSkeleton(doc, buffer, model, relPath);
+  } = buildSkeleton(doc, buffer, model, relPath, unusedNodeIds);
 
   // Geosets
   const meshNodes = buildGeosets(model, {

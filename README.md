@@ -317,6 +317,7 @@ If `--texture-root` is not specified, the input directory is used as the default
 | `--texture-root` | Root directory used for texture discovery and resolution. Defaults to the input directory. |
 | `--replaceable-variants` | Generate GLB files for all registered variants of supported replaceable texture IDs. |
 | `--team-color-index` | Selects the team color used for team-color textures. Uses zero-based Warcraft III player-color indexes (0–23; see below). |
+| `--clean-nodes` | Leaves out the empty nodes that event objects, collision shapes, particle and ribbon emitters and lights turn into. Bones, helpers and attachment points stay, and so does any node that an animation needs for its full length. Off by default. |
 | `--diagnostic-base-layer` | Enables diagnostic base-layer texture handling. |
 | `--strict-texture-matching` | Enables stricter texture matching. |
 

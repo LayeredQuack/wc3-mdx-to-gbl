@@ -25,6 +25,7 @@ async function runStandaloneConversion() {
   //   [--texture-root BLP-search-root]
   //   [--output output-directory]
   //   [--replaceable-variants]
+  //   [--clean-nodes]
   //
   // Fuzzy texture matching is a last-resort fallback; use
   // --strict-texture-matching to disable it.
@@ -32,6 +33,9 @@ async function runStandaloneConversion() {
   // Add --diagnostic-base-layer to export only material layer 0.
   // Add --replaceable-variants to generate all registered static
   // replaceable-texture variants for each model.
+  //
+  // Add --clean-nodes to leave out empty nodes of event objects, collision
+  // shapes, emitters and lights.
   //
   // Without --replaceable-variants, only the default variant is exported.
 
@@ -48,6 +52,7 @@ async function runStandaloneConversion() {
 
   let allowFuzzyTextureFallback = true;
   let expandReplaceableVariants = false;
+  let cleanNodes = false;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -66,6 +71,8 @@ async function runStandaloneConversion() {
       allowFuzzyTextureFallback = false;
     } else if (arg === '--replaceable-variants') {
       expandReplaceableVariants = true;
+    } else if (arg === '--clean-nodes') {
+      cleanNodes = true;
     } else if (arg === '--team-color-index' && i + 1 < args.length) {
       const parsed = Number.parseInt(args[++i], 10);
 
@@ -142,6 +149,10 @@ async function runStandaloneConversion() {
     }`
   );
 
+  console.log(
+    `Unused nodes: ${cleanNodes ? 'left out (--clean-nodes)' : 'kept'}`
+  );
+
   console.log('Indexing BLP textures recursively...');
   console.log(`Model input directory: ${inputDir}`);
   console.log(`Texture search root: ${textureRoot}`);
@@ -190,7 +201,8 @@ async function runStandaloneConversion() {
           teamColorIndex,
           allowFuzzyTextureFallback,
           plan.selections,
-          plan.suffix
+          plan.suffix,
+          cleanNodes
         );
 
         const stats = fs.statSync(glbPath);

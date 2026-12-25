@@ -82,7 +82,9 @@ export function buildSkeleton(
   doc: Document,
   buffer: ReturnType<Document['createBuffer']>,
   model: any,
-  relPath: string
+  relPath: string,
+  /** Nodes to leave out (--clean-nodes). */
+  skipObjectIds: ReadonlySet<number> = new Set()
 ): SkeletonBuildResult {
   const bones = model.Bones || [];
   const helpers = model.Helpers || [];
@@ -93,7 +95,8 @@ export function buildSkeleton(
   const parsedNodes = Array.isArray(model.Nodes)
     ? model.Nodes.filter((n: any) => !!n && Number.isInteger(n.ObjectId))
     : [];
-  const allNodes = parsedNodes.length > 0 ? parsedNodes : [...bones, ...helpers];
+  const allNodes = (parsedNodes.length > 0 ? parsedNodes : [...bones, ...helpers])
+    .filter((n: any) => !skipObjectIds.has(n.ObjectId));
   const nodeByObjectId = new Map<number, ReturnType<Document['createNode']>>();
   const pivotByObjectId = new Map<number, Float32Array>();
   const localPivotByObjectId = new Map<number, Float32Array>();
